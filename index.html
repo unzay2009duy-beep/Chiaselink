@@ -1,0 +1,84 @@
+const express = require('express');
+const sqlite3 = require('sqlite3').verbose();
+const bodyParser = require('body-parser');
+const path = require('path');
+
+const app = express();
+const db = new sqlite3.Database('./visitors.db');
+
+// Tạo bảng nếu chưa có
+db.serialize(() => {
+    db.run(`CREATE TABLE IF NOT EXISTS visitors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        link_code TEXT,
+        ip TEXT,
+        user_agent TEXT,
+        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+});
+
+app.set('view engine', 'ejs');
+app.use(bodyParser.urlencoded({ extended: true }));
+app.use(express.static('public'));
+
+// Trang chủ - nhập link
+app.get('/', (req, res) => {
+    res.render('index');
+});
+
+// Tạo link ngắn và lưu vào DB
+app.post('/create', (req, res) => {
+    const fullUrl = req.body.url.trim();
+    if (!fullUrl) return res.send("Vui lòng nhập link!");
+
+    const code = Math.random().toString(36).substring(2, 8); // mã 6 ký tự
+
+    db.run(`INSERT INTO visitors (link_code) VALUES (?)`, [code], function(err) {
+        if (err) return res.send("Lỗi server");
+        
+        const shortLink = `${req.protocol}://${req.get('host')}/${code}`;
+        res.render('created', { shortLink, originalUrl: fullUrl, code });
+    });
+});
+
+// Trang redirect + ghi nhận người click
+app.get('/:code', (req, res) => {
+    const code = req.params.code;
+    const ip = req.ip || req.connection.remoteAddress;
+    const userAgent = req.get('User-Agent') || '';
+
+    // Ghi nhận lượt truy cập
+    db.run(`INSERT INTO visitors (link_code, ip, user_agent) VALUES (?, ?, ?)`, 
+    [code, ip, userAgent]);
+
+    // Lấy URL gốc từ lần tạo đầu tiên
+    db.get(`SELECT link_code FROM visitors WHERE link_code = ? LIMIT 1`, [code], (err, row) => {
+        if (row) {
+            // Bạn có thể lưu thêm cột original_url khi tạo để redirect chính xác
+            // Ở phiên bản đơn giản này mình redirect về trang chủ kèm thông báo
+            res.redirect(`/?visited=1&code=${code}`);
+        } else {
+            res.send("Link không tồn tại!");
+        }
+    });
+});
+
+// Xem danh sách người đã tham gia
+app.get('/stats/:code', (req, res) => {
+    const code = req.params.code;
+
+    db.all(`SELECT ip, user_agent, timestamp FROM visitors WHERE link_code = ? ORDER BY timestamp DESC`, 
+    [code], (err, rows) => {
+        if (err || rows.length === 0) {
+            return res.send("Không tìm thấy dữ liệu hoặc link sai!");
+        }
+        
+        // Lấy lần đầu để biết link gốc (có thể cải thiện bằng cách lưu riêng)
+        const first = rows[rows.length - 1];
+        res.render('stats', { code, visitors: rows, count: rows.length });
+    });
+});
+
+app.listen(3000, () => {
+    console.log('Server chạy tại http://localhost:3000');
+});
